@@ -1173,5 +1173,10 @@ async def eliminar_dni(interaction: discord.Interaction):
 #  ARRANQUE
 # ─────────────────────────────────────────────────────────────────────────────
 
+import os
+
+# Asegúrate de que esta línea exista arriba en tu código:
+TOKEN = os.getenv("TOKEN")
+
 if __name__ == "__main__":
     bot.run(TOKEN)
