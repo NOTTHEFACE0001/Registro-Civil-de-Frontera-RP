@@ -565,21 +565,21 @@ class DNIView(discord.ui.View):
             else:
                 return build_embed_reverso_us(self.dni)
 
-    @discord.ui.button(label="🪪 Ver Frente", style=discord.ButtonStyle.success, custom_id="frente")
+    @discord.ui.button(label="🪪 Ver Frente", style=discord.ButtonStyle.success)
     async def ver_frente(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.cara_actual = "frente"
         button.disabled = True
         self.ver_reverso.disabled = False
         await interaction.response.edit_message(embed=self._build_embed(), view=self)
 
-    @discord.ui.button(label="🔄 Ver Reverso", style=discord.ButtonStyle.primary, custom_id="reverso")
+    @discord.ui.button(label="🔄 Ver Reverso", style=discord.ButtonStyle.primary)
     async def ver_reverso(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.cara_actual = "reverso"
         button.disabled = True
         self.ver_frente.disabled = False
         await interaction.response.edit_message(embed=self._build_embed(), view=self)
 
-    @discord.ui.button(label="🗑️ Cerrar", style=discord.ButtonStyle.danger, custom_id="cerrar")
+    @discord.ui.button(label="🗑️ Cerrar", style=discord.ButtonStyle.danger)
     async def cerrar(self, interaction: discord.Interaction, button: discord.ui.Button):
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
@@ -785,26 +785,37 @@ class SelectMenuView_MX(discord.ui.View):
     @discord.ui.select(placeholder="⚧ Selecciona tu Sexo", options=OPCIONES_SEXO)
     async def sel_sexo(self, interaction: discord.Interaction, select: discord.ui.Select):
         self.sexo = select.values[0]
-        await interaction.response.defer()
+        await interaction.response.send_message(
+            f"✅ Sexo registrado: **{self.sexo}**", ephemeral=True
+        )
         await self._check_completado(interaction)
 
     @discord.ui.select(placeholder="💑 Estado Civil", options=OPCIONES_ESTADO_CIVIL)
     async def sel_civil(self, interaction: discord.Interaction, select: discord.ui.Select):
         self.estado_civil = select.values[0]
-        await interaction.response.defer()
+        await interaction.response.send_message(
+            f"✅ Estado civil registrado: **{self.estado_civil}**", ephemeral=True
+        )
         await self._check_completado(interaction)
 
     @discord.ui.select(placeholder="🩸 Tipo de Sangre", options=OPCIONES_SANGRE)
     async def sel_sangre(self, interaction: discord.Interaction, select: discord.ui.Select):
         self.tipo_sangre = select.values[0]
-        await interaction.response.defer()
+        await interaction.response.send_message(
+            f"✅ Tipo de sangre registrado: **{self.tipo_sangre}**", ephemeral=True
+        )
         await self._check_completado(interaction)
 
     async def _check_completado(self, interaction: discord.Interaction):
         if not (self.sexo and self.estado_civil and self.tipo_sangre):
             return
+        # Deshabilitar todos los selects para evitar doble envío
+        for item in self.children:
+            item.disabled = True
+        await interaction.message.edit(view=self)
+        # Enviar siguiente paso via followup (la interacción ya fue respondida arriba)
         await interaction.followup.send(
-            "Último paso: dime tu **usuario de Roblox** para obtener tu avatar.",
+            "🎮 Último paso: introduce tu **usuario de Roblox** para obtener tu avatar.",
             ephemeral=True,
             view=RobloxUsernameView(
                 pais="MX",
@@ -841,7 +852,9 @@ class SelectMenuView_US(discord.ui.View):
     )
     async def sel_sexo(self, interaction: discord.Interaction, select: discord.ui.Select):
         self.sexo = select.values[0]
-        await interaction.response.defer()
+        await interaction.response.send_message(
+            f"✅ Sex registered: **{self.sexo}**", ephemeral=True
+        )
         await self._check_completado(interaction)
 
     @discord.ui.select(
@@ -856,20 +869,27 @@ class SelectMenuView_US(discord.ui.View):
     )
     async def sel_civil(self, interaction: discord.Interaction, select: discord.ui.Select):
         self.estado_civil = select.values[0]
-        await interaction.response.defer()
+        await interaction.response.send_message(
+            f"✅ Marital status: **{self.estado_civil}**", ephemeral=True
+        )
         await self._check_completado(interaction)
 
     @discord.ui.select(placeholder="🩸 Blood Type", options=OPCIONES_SANGRE)
     async def sel_sangre(self, interaction: discord.Interaction, select: discord.ui.Select):
         self.tipo_sangre = select.values[0]
-        await interaction.response.defer()
+        await interaction.response.send_message(
+            f"✅ Blood type: **{self.tipo_sangre}**", ephemeral=True
+        )
         await self._check_completado(interaction)
 
     async def _check_completado(self, interaction: discord.Interaction):
         if not (self.sexo and self.estado_civil and self.tipo_sangre):
             return
+        for item in self.children:
+            item.disabled = True
+        await interaction.message.edit(view=self)
         await interaction.followup.send(
-            "Last step: tell me your **Roblox username** to fetch your avatar.",
+            "🎮 Last step: enter your **Roblox username** to fetch your avatar.",
             ephemeral=True,
             view=RobloxUsernameView(
                 pais="US",
@@ -1002,12 +1022,11 @@ class RobloxModal(discord.ui.Modal, title="🎮 Usuario de Roblox"):
 
 class PaisSelector(discord.ui.View):
     def __init__(self):
-        super().__init__(timeout=60)
+        super().__init__(timeout=120)
 
     @discord.ui.button(
         label="🇲🇽 Credencial INE (México)",
         style=discord.ButtonStyle.success,
-        custom_id="crear_mx"
     )
     async def crear_mx(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(ModalDNI_MX())
@@ -1015,7 +1034,6 @@ class PaisSelector(discord.ui.View):
     @discord.ui.button(
         label="🇺🇸 Driver's License (USA)",
         style=discord.ButtonStyle.primary,
-        custom_id="crear_us"
     )
     async def crear_us(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(ModalDNI_US())
