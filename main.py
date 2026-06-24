@@ -1,6 +1,6 @@
 """
 ╔══════════════════════════════════════════════════════════════════════════════╗
-║          FRONTERA RP — SISTEMA DE DNI DUAL AVANZADO v2.0                   ║
+║          FRONTERA RP — SISTEMA DE DNI DUAL AVANZADO v3.0                   ║
 ║          Desarrollado para Liberty County Roleplay                          ║
 ║          Soporta: 🇲🇽 Credencial INE Mexicana | 🇺🇸 Driver's License USA   ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
@@ -13,7 +13,6 @@ import json
 import os
 import datetime
 import aiohttp
-import asyncio
 import random
 import string
 from flask import Flask
@@ -23,48 +22,37 @@ import threading
 #  CONFIGURACIÓN
 # ─────────────────────────────────────────────────────────────────────────────
 
-TOKEN = os.environ.get("DISCORD_TOKEN", "TU_TOKEN_AQUI")
-DB_FILE = "dni_database.json"
+TOKEN    = os.environ.get("DISCORD_TOKEN", "TU_TOKEN_AQUI")
+DB_FILE  = "dni_database.json"
+VIP_ROLES = ["VIP", "Donador", "Staff", "Administrador", "Moderador", "Owner"]
 
-# Roles que pueden usar /personalizar-dni (VIP)
-VIP_ROLES = ["VIP", "Donador", "Staff", "Administrador", "Moderador"]
-
-# ─────────────────────────────────────────────────────────────────────────────
-#  PALETA DE COLORES POR PAÍS
-# ─────────────────────────────────────────────────────────────────────────────
+# Logo del servidor Frontera RP (se usa en todos los embeds)
+LOGO_URL = (
+    "https://cdn.discordapp.com/icons/GUILD_ID/ICON_HASH.png"   # ← reemplaza si tienes CDN
+    # Fallback: usa una URL pública de la imagen que subiste
+)
+# Si no tienes URL pública del logo, el bot usará este placeholder oficial:
+LOGO_FALLBACK = "https://i.imgur.com/XXXXXXX.png"   # ← sube el logo a imgur y pon la URL aquí
 
 COLORS = {
-    "MX": {
-        "primary":   0x006847,   # Verde bandera México
-        "secondary": 0xCE1126,   # Rojo bandera México
-        "accent":    0xFFFFFF,
-        "gold":      0xD4AF37,
-    },
-    "US": {
-        "primary":   0x002868,   # Azul bandera USA
-        "secondary": 0xBF0A30,   # Rojo bandera USA
-        "accent":    0xFFFFFF,
-        "gold":      0xC0C0C0,
-    }
+    "MX": {"primary": 0x006847, "secondary": 0xCE1126},
+    "US": {"primary": 0x002868, "secondary": 0xBF0A30},
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  KEEP-ALIVE (Railway / Render)
+#  KEEP-ALIVE
 # ─────────────────────────────────────────────────────────────────────────────
 
-app = Flask(__name__)
+flask_app = Flask(__name__)
 
-@app.route("/")
+@flask_app.route("/")
 def home():
-    return "🛂 Frontera RP DNI Bot — Online"
+    return "🛂 Frontera RP DNI Bot v3.0 — Online"
 
-def run_flask():
-    app.run(host="0.0.0.0", port=8080)
-
-threading.Thread(target=run_flask, daemon=True).start()
+threading.Thread(target=lambda: flask_app.run(host="0.0.0.0", port=8080), daemon=True).start()
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  BASE DE DATOS (JSON)
+#  BASE DE DATOS JSON
 # ─────────────────────────────────────────────────────────────────────────────
 
 def load_db() -> dict:
@@ -78,12 +66,16 @@ def save_db(data: dict):
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 def get_dni(user_id: int) -> dict | None:
-    db = load_db()
-    return db.get(str(user_id))
+    return load_db().get(str(user_id))
 
-def set_dni(user_id: int, dni_data: dict):
+def set_dni(user_id: int, data: dict):
     db = load_db()
-    db[str(user_id)] = dni_data
+    db[str(user_id)] = data
+    save_db(db)
+
+def delete_dni(user_id: int):
+    db = load_db()
+    db.pop(str(user_id), None)
     save_db(db)
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -91,500 +83,324 @@ def set_dni(user_id: int, dni_data: dict):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def calcular_edad(fecha_str: str) -> int | None:
-    """Calcula la edad exacta a partir de una fecha en formato DD/MM/YYYY."""
+    """Calcula la edad exacta desde DD/MM/YYYY comparando con hoy."""
     try:
-        partes = fecha_str.strip().split("/")
-        if len(partes) != 3:
-            return None
-        dia, mes, anio = int(partes[0]), int(partes[1]), int(partes[2])
-        nacimiento = datetime.date(anio, mes, dia)
+        d, m, y = fecha_str.strip().split("/")
+        nac = datetime.date(int(y), int(m), int(d))
         hoy = datetime.date.today()
-        edad = hoy.year - nacimiento.year - (
-            (hoy.month, hoy.day) < (nacimiento.month, nacimiento.day)
-        )
-        return edad if edad >= 0 else None
+        return hoy.year - nac.year - ((hoy.month, hoy.day) < (nac.month, nac.day))
     except Exception:
         return None
 
-def generar_curp(nombre: str, apellido: str, fecha_str: str, sexo: str) -> str:
-    """Genera una CURP simulada estilo INE México."""
+def generar_curp(nombre: str, apellido: str, fecha: str, sexo: str) -> str:
     try:
-        partes = fecha_str.strip().split("/")
-        dia, mes, anio = partes[0], partes[1], partes[2][2:]
-        inicial_nombre = nombre[0].upper() if nombre else "X"
-        primera_vocal = next(
-            (c for c in nombre[1:].upper() if c in "AEIOU"), "X"
-        )
-        inicial_apellido = apellido[0].upper() if apellido else "X"
-        segunda_consonante = next(
-            (c for c in apellido[1:].upper() if c not in "AEIOU"), "X"
-        )
-        sexo_letra = "H" if sexo.upper() in ["M", "MASCULINO", "MALE", "H", "HOMBRE"] else "M"
-        sufijo = "".join(random.choices(string.ascii_uppercase + string.digits, k=2))
-        curp = (
-            f"{inicial_apellido}{primera_vocal}"
-            f"{segunda_consonante}{inicial_nombre}"
-            f"{anio}{mes}{dia}"
-            f"{sexo_letra}NL{sufijo}"
-        )
-        return curp.upper()[:18]
+        d, m, y = fecha.strip().split("/")
+        a1 = apellido[0].upper() if apellido else "X"
+        v1 = next((c for c in apellido[1:].upper() if c in "AEIOU"), "X")
+        n1 = nombre[0].upper() if nombre else "X"
+        c1 = next((c for c in apellido[1:].upper() if c not in "AEIOU "), "X")
+        sx = "H" if sexo.upper() in ["M","MASCULINO","MALE","H","HOMBRE"] else "M"
+        sfx = "".join(random.choices(string.ascii_uppercase + string.digits, k=2))
+        return f"{a1}{v1}{c1}{n1}{y[2:]}{m}{d}{sx}NL{sfx}".upper()[:18]
     except Exception:
         return "XXXX000000HNLXX00"
 
 def generar_dl_number() -> str:
-    """Genera un número de Driver's License simulado estilo USA."""
-    letra = random.choice(string.ascii_uppercase)
-    numeros = "".join(random.choices(string.digits, k=7))
-    return f"{letra}{numeros}"
+    return random.choice(string.ascii_uppercase) + "".join(random.choices(string.digits, k=7))
 
-def generar_folio_mx() -> str:
-    """Genera un folio/clave de elector simulado."""
+def generar_folio() -> str:
     return "".join(random.choices(string.ascii_uppercase + string.digits, k=18))
 
+def barcode(seed: str) -> str:
+    random.seed(seed)
+    return "".join(random.choice(["█","▌","│","▐","║","▏","▎","▊"]) for _ in range(36))
+
 async def get_roblox_avatar(username: str) -> str | None:
-    """Obtiene la URL del thumbnail del avatar de Roblox dado el username."""
+    """Obtiene el thumbnail headshot del avatar de Roblox."""
     try:
-        async with aiohttp.ClientSession() as session:
-            # Paso 1: Obtener el User ID
-            url_user = f"https://users.roblox.com/v1/usernames/users"
-            payload = {"usernames": [username], "excludeBannedUsers": False}
-            async with session.post(url_user, json=payload) as resp:
-                if resp.status != 200:
+        async with aiohttp.ClientSession() as s:
+            async with s.post(
+                "https://users.roblox.com/v1/usernames/users",
+                json={"usernames": [username], "excludeBannedUsers": False}
+            ) as r:
+                if r.status != 200:
                     return None
-                data = await resp.json()
+                data = await r.json()
                 users = data.get("data", [])
                 if not users:
                     return None
-                user_id = users[0]["id"]
+                uid = users[0]["id"]
 
-            # Paso 2: Obtener el thumbnail
-            url_thumb = (
+            async with s.get(
                 f"https://thumbnails.roblox.com/v1/users/avatar-headshot"
-                f"?userIds={user_id}&size=420x420&format=Png&isCircular=false"
-            )
-            async with session.get(url_thumb) as resp:
-                if resp.status != 200:
+                f"?userIds={uid}&size=420x420&format=Png&isCircular=false"
+            ) as r:
+                if r.status != 200:
                     return None
-                data = await resp.json()
+                data = await r.json()
                 thumbs = data.get("data", [])
-                if not thumbs:
-                    return None
-                return thumbs[0].get("imageUrl")
+                return thumbs[0].get("imageUrl") if thumbs else None
     except Exception:
         return None
 
-def tiene_rol_vip(member: discord.Member) -> bool:
-    role_names = [r.name for r in member.roles]
-    return any(r in role_names for r in VIP_ROLES)
+def tiene_vip(member: discord.Member) -> bool:
+    return any(r.name in VIP_ROLES for r in member.roles)
+
+def logo(guild: discord.Guild | None) -> str:
+    """Obtiene el ícono del servidor dinámicamente si está disponible."""
+    if guild and guild.icon:
+        return guild.icon.url
+    return LOGO_FALLBACK
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  EMBEDS — CARA FRONTAL
+#  EMBEDS — FRENTE MX
 # ─────────────────────────────────────────────────────────────────────────────
 
-def build_embed_frente_mx(dni: dict, avatar_url: str | None) -> discord.Embed:
-    """Construye el embed de la cara frontal del DNI Mexicano (estilo INE)."""
-    color = int(dni.get("custom_color", hex(COLORS["MX"]["primary"])), 16)
-    
-    embed = discord.Embed(
-        title="",
-        color=color
-    )
+def embed_frente_mx(dni: dict, avatar_url: str | None, guild: discord.Guild | None) -> discord.Embed:
+    color_raw = dni.get("custom_color")
+    color = int(color_raw, 16) if color_raw else COLORS["MX"]["primary"]
 
-    # ── Header decorativo ──
-    embed.set_author(
+    e = discord.Embed(color=color)
+    e.set_author(
         name="🇲🇽  INSTITUTO NACIONAL ELECTORAL  ·  CREDENCIAL PARA VOTAR",
-        icon_url="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fc/Flag_of_Mexico.svg/320px-Flag_of_Mexico.svg.png"
+        icon_url=logo(guild)
     )
-
-    # Línea divisoria visual
-    embed.description = (
-        "```\n"
-        "┌─────────────────────────────────────────┐\n"
-        "│   C R E D E N C I A L    P A R A       │\n"
-        "│          V O T A R  ·  I N E            │\n"
-        "│                                         │\n"
-        f"│  ESTADOS UNIDOS MEXICANOS  ·  FRONTERA RP│\n"
-        "└─────────────────────────────────────────┘\n"
+    e.description = (
+        "```ansi\n"
+        "\u001b[0;32m┌─────────────────────────────────────────────┐\u001b[0m\n"
+        "\u001b[0;32m│\u001b[0m  \u001b[1;37mESTADOS UNIDOS MEXICANOS  —  I N E\u001b[0m         \u001b[0;32m│\u001b[0m\n"
+        "\u001b[0;32m│\u001b[0m  \u001b[0;33mFRONTERA RP  ·  LIBERTY COUNTY ROLEPLAY\u001b[0m    \u001b[0;32m│\u001b[0m\n"
+        "\u001b[0;32m└─────────────────────────────────────────────┘\u001b[0m\n"
         "```"
     )
 
-    nombre_completo = f"{dni['nombre']} {dni['apellidos']}"
-    embed.add_field(
-        name="👤  NOMBRE COMPLETO",
-        value=f"```{nombre_completo.upper()}```",
-        inline=False
-    )
-    embed.add_field(
-        name="📅  FECHA DE NACIMIENTO",
-        value=f"```{dni['fecha_nacimiento']}```",
-        inline=True
-    )
-    embed.add_field(
-        name="🔢  EDAD",
-        value=f"```{dni['edad']} años```",
-        inline=True
-    )
-    embed.add_field(
-        name="⚧  SEXO",
-        value=f"```{dni['sexo']}```",
-        inline=True
-    )
-    embed.add_field(
-        name="💼  OCUPACIÓN",
-        value=f"```{dni['ocupacion']}```",
-        inline=True
-    )
-    embed.add_field(
-        name="🏙️  LUGAR DE NACIMIENTO",
-        value=f"```{dni['lugar_nacimiento']}```",
-        inline=True
-    )
-    embed.add_field(
-        name="🎮  USUARIO ROBLOX",
-        value=f"```{dni['roblox_username']}```",
-        inline=True
-    )
-
-    # CURP
-    embed.add_field(
-        name="🔐  CURP",
-        value=f"```{dni.get('curp', '—')}```",
-        inline=False
-    )
-
-    # Folio en footer
-    embed.set_footer(
-        text=f"🗳️ Clave de Elector: {dni.get('folio_mx', '—')}  •  FRONTERA RP",
-        icon_url="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fc/Flag_of_Mexico.svg/20px-Flag_of_Mexico.svg.png"
-    )
-
-    if avatar_url:
-        embed.set_thumbnail(url=avatar_url)
-
-    if dni.get("banner_url"):
-        embed.set_image(url=dni["banner_url"])
+    nombre = f"{dni['nombre']} {dni['apellidos']}"
+    e.add_field(name="👤  NOMBRE COMPLETO",     value=f"```{nombre.upper()}```",              inline=False)
+    e.add_field(name="📅  FECHA DE NACIMIENTO", value=f"```{dni['fecha_nacimiento']}```",      inline=True)
+    e.add_field(name="🔢  EDAD",                value=f"```{dni['edad']} años```",             inline=True)
+    e.add_field(name="⚧️  SEXO",               value=f"```{dni['sexo']}```",                  inline=True)
+    e.add_field(name="💼  OCUPACIÓN",           value=f"```{dni['ocupacion']}```",             inline=True)
+    e.add_field(name="🏙️  LUGAR DE NACIMIENTO", value=f"```{dni['lugar_nacimiento']}```",     inline=True)
+    e.add_field(name="🎮  USUARIO ROBLOX",      value=f"```{dni['roblox_username']}```",       inline=True)
+    e.add_field(name="🔐  CURP",                value=f"```{dni.get('curp','—')}```",          inline=False)
 
     if dni.get("lema"):
-        embed.add_field(
-            name="✨  LEMA PERSONAL",
-            value=f"*\"{dni['lema']}\"*",
-            inline=False
-        )
+        e.add_field(name="✨  LEMA PERSONAL", value=f"*\"{dni['lema']}\"*", inline=False)
 
-    return embed
+    e.set_footer(
+        text=f"🗳️ Clave: {dni.get('folio_mx','—')}  ·  Emitida: {dni.get('fecha_creacion','—')}  ·  FRONTERA RP",
+        icon_url=logo(guild)
+    )
+    if avatar_url:
+        e.set_thumbnail(url=avatar_url)
+    if dni.get("banner_url"):
+        e.set_image(url=dni["banner_url"])
+    return e
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  EMBEDS — FRENTE US
+# ─────────────────────────────────────────────────────────────────────────────
 
-def build_embed_frente_us(dni: dict, avatar_url: str | None) -> discord.Embed:
-    """Construye el embed de la cara frontal del Driver's License USA."""
-    color = int(dni.get("custom_color", hex(COLORS["US"]["primary"])), 16)
+def embed_frente_us(dni: dict, avatar_url: str | None, guild: discord.Guild | None) -> discord.Embed:
+    color_raw = dni.get("custom_color")
+    color = int(color_raw, 16) if color_raw else COLORS["US"]["primary"]
 
-    embed = discord.Embed(color=color)
-
-    embed.set_author(
+    e = discord.Embed(color=color)
+    e.set_author(
         name="🇺🇸  STATE OF NEW LIBERTY  ·  DRIVER LICENSE",
-        icon_url="https://upload.wikimedia.org/wikipedia/en/thumb/a/a4/Flag_of_the_United_States.svg/320px-Flag_of_the_United_States.svg.png"
+        icon_url=logo(guild)
     )
-
-    estado = dni.get("lugar_nacimiento", "New Liberty").upper()
-    embed.description = (
-        "```\n"
-        "┌─────────────────────────────────────────┐\n"
-        f"│       STATE OF NEW LIBERTY — DL         │\n"
-        "│         FRONTERA RP  ·  USA SIDE         │\n"
-        "│─────────────────────────────────────────│\n"
-        f"│  DRIVER LICENSE  #{dni.get('dl_number', '—')}         │\n"
-        "└─────────────────────────────────────────┘\n"
+    e.description = (
+        "```ansi\n"
+        "\u001b[0;34m┌─────────────────────────────────────────────┐\u001b[0m\n"
+        "\u001b[0;34m│\u001b[0m  \u001b[1;37mSTATE OF NEW LIBERTY  —  D M V\u001b[0m             \u001b[0;34m│\u001b[0m\n"
+        f"\u001b[0;34m│\u001b[0m  \u001b[0;36mDL# {dni.get('dl_number','—'):20s}  CLASS C\u001b[0m       \u001b[0;34m│\u001b[0m\n"
+        "\u001b[0;34m└─────────────────────────────────────────────┘\u001b[0m\n"
         "```"
     )
 
-    nombre_completo = f"{dni['nombre']} {dni['apellidos']}"
-    embed.add_field(
-        name="👤  FULL NAME",
-        value=f"```{nombre_completo.upper()}```",
-        inline=False
-    )
-    embed.add_field(
-        name="📅  DATE OF BIRTH",
-        value=f"```{dni['fecha_nacimiento']}```",
-        inline=True
-    )
-    embed.add_field(
-        name="🔢  AGE",
-        value=f"```{dni['edad']} yrs```",
-        inline=True
-    )
-    embed.add_field(
-        name="⚧  SEX",
-        value=f"```{dni['sexo']}```",
-        inline=True
-    )
-    embed.add_field(
-        name="💼  OCCUPATION",
-        value=f"```{dni['ocupacion']}```",
-        inline=True
-    )
-    embed.add_field(
-        name="🏙️  CITY OF BIRTH",
-        value=f"```{dni['lugar_nacimiento']}```",
-        inline=True
-    )
-    embed.add_field(
-        name="🎮  ROBLOX USER",
-        value=f"```{dni['roblox_username']}```",
-        inline=True
-    )
-    embed.add_field(
-        name="🪪  LICENSE NUMBER",
-        value=f"```{dni.get('dl_number', '—')}```",
-        inline=False
-    )
-
-    exp_year = datetime.date.today().year + 4
-    embed.set_footer(
-        text=f"🗓️ EXP: {exp_year}  •  CLASS: C  •  FRONTERA RP  •  New Liberty DMV",
-        icon_url="https://upload.wikimedia.org/wikipedia/en/thumb/a/a4/Flag_of_the_United_States.svg/20px-Flag_of_the_United_States.svg.png"
-    )
-
-    if avatar_url:
-        embed.set_thumbnail(url=avatar_url)
-
-    if dni.get("banner_url"):
-        embed.set_image(url=dni["banner_url"])
+    nombre = f"{dni['nombre']} {dni['apellidos']}"
+    e.add_field(name="👤  FULL NAME",     value=f"```{nombre.upper()}```",           inline=False)
+    e.add_field(name="📅  DATE OF BIRTH", value=f"```{dni['fecha_nacimiento']}```",   inline=True)
+    e.add_field(name="🔢  AGE",           value=f"```{dni['edad']} yrs```",           inline=True)
+    e.add_field(name="⚧️  SEX",           value=f"```{dni['sexo']}```",               inline=True)
+    e.add_field(name="💼  OCCUPATION",    value=f"```{dni['ocupacion']}```",           inline=True)
+    e.add_field(name="🏙️  CITY OF BIRTH", value=f"```{dni['lugar_nacimiento']}```",  inline=True)
+    e.add_field(name="🎮  ROBLOX USER",   value=f"```{dni['roblox_username']}```",    inline=True)
+    e.add_field(name="🪪  LICENSE #",     value=f"```{dni.get('dl_number','—')}```",  inline=False)
 
     if dni.get("lema"):
-        embed.add_field(
-            name="✨  PERSONAL MOTTO",
-            value=f"*\"{dni['lema']}\"*",
-            inline=False
-        )
+        e.add_field(name="✨  PERSONAL MOTTO", value=f"*\"{dni['lema']}\"*", inline=False)
 
-    return embed
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-#  EMBEDS — CARA REVERSO
-# ─────────────────────────────────────────────────────────────────────────────
-
-def _barcode(seed: str) -> str:
-    """Genera un 'código de barras' ASCII decorativo."""
-    random.seed(seed)
-    bar = ""
-    for _ in range(32):
-        bar += random.choice(["█", "▌", "│", "▐", "║", "▏"])
-    return bar
-
-
-def build_embed_reverso_mx(dni: dict) -> discord.Embed:
-    """Cara trasera del DNI Mexicano."""
-    color = int(dni.get("custom_color", hex(COLORS["MX"]["secondary"])), 16)
-
-    embed = discord.Embed(color=color)
-    embed.set_author(
-        name="🇲🇽  INE — REVERSO DE CREDENCIAL  ·  FRONTERA RP",
-        icon_url="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fc/Flag_of_Mexico.svg/320px-Flag_of_Mexico.svg.png"
+    exp = datetime.date.today().year + 4
+    e.set_footer(
+        text=f"🗓️ EXP: {exp}  ·  CLASS C  ·  New Liberty DMV  ·  FRONTERA RP",
+        icon_url=logo(guild)
     )
+    if avatar_url:
+        e.set_thumbnail(url=avatar_url)
+    if dni.get("banner_url"):
+        e.set_image(url=dni["banner_url"])
+    return e
 
-    barcode = _barcode(dni.get("curp", "FRONTERA"))
-    embed.description = (
-        "```\n"
-        "  ╔══════════════════════════════════════╗\n"
-        "  ║   DATOS ADICIONALES / REVERSO        ║\n"
-        "  ╚══════════════════════════════════════╝\n"
+# ─────────────────────────────────────────────────────────────────────────────
+#  EMBEDS — REVERSO MX
+# ─────────────────────────────────────────────────────────────────────────────
+
+def embed_reverso_mx(dni: dict, guild: discord.Guild | None) -> discord.Embed:
+    color_raw = dni.get("custom_color")
+    color = int(color_raw, 16) if color_raw else COLORS["MX"]["secondary"]
+
+    e = discord.Embed(color=color)
+    e.set_author(
+        name="🇲🇽  INE — REVERSO DE CREDENCIAL  ·  FRONTERA RP",
+        icon_url=logo(guild)
+    )
+    e.description = (
+        "```ansi\n"
+        "\u001b[0;31m╔══════════════════════════════════════════════╗\u001b[0m\n"
+        "\u001b[0;31m║\u001b[0m   \u001b[1;37mDAT O S   A D I C I O N A L E S\u001b[0m          \u001b[0;31m║\u001b[0m\n"
+        "\u001b[0;31m╚══════════════════════════════════════════════╝\u001b[0m\n"
         "```"
     )
 
-    embed.add_field(
-        name="💑  ESTADO CIVIL",
-        value=f"```{dni.get('estado_civil', '—')}```",
-        inline=True
-    )
-    embed.add_field(
-        name="🩸  TIPO DE SANGRE",
-        value=f"```{dni.get('tipo_sangre', '—')}```",
-        inline=True
-    )
-    embed.add_field(
-        name="🆔  SECCIÓN ELECTORAL",
-        value=f"```{random.randint(1000, 9999)}```",
-        inline=True
-    )
-
-    embed.add_field(
-        name="📋  CURP COMPLETA",
-        value=f"```{dni.get('curp', '—')}```",
-        inline=False
-    )
-
-    # Código de barras simulado
-    embed.add_field(
+    e.add_field(name="💑  ESTADO CIVIL",  value=f"```{dni.get('estado_civil','—')}```", inline=True)
+    e.add_field(name="🩸  TIPO DE SANGRE", value=f"```{dni.get('tipo_sangre','—')}```", inline=True)
+    e.add_field(name="🗳️  SECCIÓN",       value=f"```{random.randint(1000,9999)}```",   inline=True)
+    e.add_field(name="📋  CURP COMPLETA",  value=f"```{dni.get('curp','—')}```",         inline=False)
+    e.add_field(
         name="▦  CÓDIGO DE BARRAS",
-        value=f"```{barcode}```",
+        value=f"```{barcode(dni.get('curp','FRONTERA'))}```",
         inline=False
     )
-
-    # Firmas autoridades
-    embed.add_field(
+    e.add_field(
         name="✍️  FIRMAS DE AUTORIDAD",
         value=(
             "```\n"
-            f"Director General INE (RP):  {'_' * 20}\n"
-            f"Secretario Municipal:       {'_' * 20}\n"
-            f"Autoridad Frontera RP:      {'_' * 20}\n"
+            f"Director General INE (RP):  {'_'*22}\n"
+            f"Secretario Municipal:       {'_'*22}\n"
+            f"Autoridad Frontera RP:      {'_'*22}\n"
             "```"
         ),
         inline=False
     )
-
-    # Leyenda legal simulada
-    embed.add_field(
-        name="⚖️  LEYENDA LEGAL",
+    e.add_field(
+        name="⚖️  AVISO LEGAL",
         value=(
-            "*Esta credencial es propiedad del Instituto Nacional Electoral (simulado). "
-            "Su uso está restringido al servidor de roleplay Frontera RP. "
-            "Cualquier falsificación será sancionada conforme a las reglas del servidor.*"
+            "*Documento de uso exclusivo para el servidor de roleplay **Frontera RP — Liberty County**. "
+            "Cualquier falsificación o uso indebido será sancionado conforme al reglamento del servidor.*"
         ),
         inline=False
     )
-
-    embed.set_footer(
-        text=f"🔏 Folio: {dni.get('folio_mx', '—')}  •  Emitida: {dni.get('fecha_creacion', '—')}  •  FRONTERA RP"
+    e.set_footer(
+        text=f"🔏 Folio: {dni.get('folio_mx','—')}  ·  Emitida: {dni.get('fecha_creacion','—')}  ·  FRONTERA RP",
+        icon_url=logo(guild)
     )
-    return embed
+    return e
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  EMBEDS — REVERSO US
+# ─────────────────────────────────────────────────────────────────────────────
 
-def build_embed_reverso_us(dni: dict) -> discord.Embed:
-    """Cara trasera del Driver's License USA."""
-    color = int(dni.get("custom_color", hex(COLORS["US"]["secondary"])), 16)
+def embed_reverso_us(dni: dict, guild: discord.Guild | None) -> discord.Embed:
+    color_raw = dni.get("custom_color")
+    color = int(color_raw, 16) if color_raw else COLORS["US"]["secondary"]
 
-    embed = discord.Embed(color=color)
-    embed.set_author(
+    e = discord.Embed(color=color)
+    e.set_author(
         name="🇺🇸  NEW LIBERTY DMV — BACK OF LICENSE  ·  FRONTERA RP",
-        icon_url="https://upload.wikimedia.org/wikipedia/en/thumb/a/a4/Flag_of_the_United_States.svg/320px-Flag_of_the_United_States.svg.png"
+        icon_url=logo(guild)
     )
-
-    barcode = _barcode(dni.get("dl_number", "FRONTERA"))
-    embed.description = (
-        "```\n"
-        "  ╔══════════════════════════════════════╗\n"
-        "  ║   ADDITIONAL INFORMATION / REVERSE  ║\n"
-        "  ╚══════════════════════════════════════╝\n"
+    e.description = (
+        "```ansi\n"
+        "\u001b[0;31m╔══════════════════════════════════════════════╗\u001b[0m\n"
+        "\u001b[0;31m║\u001b[0m   \u001b[1;37mADDITIONAL  INFORMATION\u001b[0m                   \u001b[0;31m║\u001b[0m\n"
+        "\u001b[0;31m╚══════════════════════════════════════════════╝\u001b[0m\n"
         "```"
     )
 
-    embed.add_field(
-        name="💑  MARITAL STATUS",
-        value=f"```{dni.get('estado_civil', '—')}```",
-        inline=True
-    )
-    embed.add_field(
-        name="🩸  BLOOD TYPE",
-        value=f"```{dni.get('tipo_sangre', '—')}```",
-        inline=True
-    )
+    opciones_restrict = ["CORRECTIVE LENSES", "NONE", "DAYLIGHT ONLY", "NO HIGHWAY"]
+    random.seed(str(dni.get("dl_number", "X")))
 
-    restricciones = ["CORRECTIVE LENSES", "NONE", "DAYLIGHT ONLY"]
-    embed.add_field(
-        name="🚫  RESTRICTIONS",
-        value=f"```{random.choice(restricciones)}```",
-        inline=True
-    )
-
-    embed.add_field(
-        name="🪪  LICENSE CLASS",
-        value=f"```CLASS C — NON-COMMERCIAL```",
-        inline=True
-    )
-    embed.add_field(
-        name="👁️  EYE COLOR",
-        value=f"```{'BRN' if random.random() > 0.5 else 'BLU'}```",
-        inline=True
-    )
-    embed.add_field(
-        name="📏  HEIGHT",
-        value=f"```{random.randint(5, 6)}' {random.randint(0, 11)}\"```",
-        inline=True
-    )
-
-    # PDF417 simulado
-    embed.add_field(
+    e.add_field(name="💑  MARITAL STATUS",  value=f"```{dni.get('estado_civil','—')}```",            inline=True)
+    e.add_field(name="🩸  BLOOD TYPE",      value=f"```{dni.get('tipo_sangre','—')}```",              inline=True)
+    e.add_field(name="🚫  RESTRICTIONS",    value=f"```{random.choice(opciones_restrict)}```",        inline=True)
+    e.add_field(name="🪪  CLASS",           value="```CLASS C — NON-COMMERCIAL```",                   inline=True)
+    e.add_field(name="👁️  EYES",           value=f"```{'BRN' if random.random()>0.5 else 'BLU'}```", inline=True)
+    e.add_field(name="📏  HEIGHT",          value=f"```{random.randint(5,6)}' {random.randint(0,11)}\"```", inline=True)
+    e.add_field(
         name="▦  PDF417 BARCODE",
-        value=f"```{barcode}```",
+        value=f"```{barcode(dni.get('dl_number','FRONTERA'))}```",
         inline=False
     )
-
-    # Firmas
-    embed.add_field(
+    e.add_field(
         name="✍️  AUTHORITY SIGNATURES",
         value=(
             "```\n"
-            f"DMV Director (RP):          {'_' * 20}\n"
-            f"State Secretary:            {'_' * 20}\n"
-            f"Frontera RP Authority:      {'_' * 20}\n"
+            f"DMV Director (RP):          {'_'*22}\n"
+            f"State Secretary:            {'_'*22}\n"
+            f"Frontera RP Authority:      {'_'*22}\n"
             "```"
         ),
         inline=False
     )
-
-    embed.add_field(
+    e.add_field(
         name="⚖️  LEGAL NOTICE",
         value=(
-            "*This document is simulated property of the New Liberty DMV for use in Frontera RP only. "
-            "Any reproduction or misuse will be penalized under server rules.*"
+            "*Simulated document for use in **Frontera RP — Liberty County** roleplay server only. "
+            "Any misuse will be penalized under server regulations.*"
         ),
         inline=False
     )
-
-    exp_year = datetime.date.today().year + 4
-    embed.set_footer(
-        text=f"🔏 DL#: {dni.get('dl_number', '—')}  •  EXP: {exp_year}  •  FRONTERA RP  •  New Liberty"
+    exp = datetime.date.today().year + 4
+    e.set_footer(
+        text=f"🔏 DL#: {dni.get('dl_number','—')}  ·  EXP: {exp}  ·  FRONTERA RP",
+        icon_url=logo(guild)
     )
-    return embed
+    return e
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  VIEW CON BOTONES (Frente / Reverso)
+#  VIEW DOBLE CARA
 # ─────────────────────────────────────────────────────────────────────────────
 
 class DNIView(discord.ui.View):
-    def __init__(self, dni: dict, avatar_url: str | None, owner_id: int):
+    def __init__(self, dni: dict, avatar_url: str | None, guild: discord.Guild | None, owner_id: int):
         super().__init__(timeout=300)
-        self.dni = dni
-        self.avatar_url = avatar_url
-        self.owner_id = owner_id
-        self.cara_actual = "frente"
+        self.dni       = dni
+        self.avatar    = avatar_url
+        self.guild     = guild
+        self.owner_id  = owner_id
+        self.cara      = "frente"
+        # Frente ya visible al abrir
+        self.btn_frente.disabled = True
 
-    def _build_embed(self) -> discord.Embed:
+    def _build(self) -> discord.Embed:
         pais = self.dni.get("pais", "MX")
-        if self.cara_actual == "frente":
-            if pais == "MX":
-                return build_embed_frente_mx(self.dni, self.avatar_url)
-            else:
-                return build_embed_frente_us(self.dni, self.avatar_url)
+        if self.cara == "frente":
+            return embed_frente_mx(self.dni, self.avatar, self.guild) if pais == "MX" \
+                   else embed_frente_us(self.dni, self.avatar, self.guild)
         else:
-            if pais == "MX":
-                return build_embed_reverso_mx(self.dni)
-            else:
-                return build_embed_reverso_us(self.dni)
+            return embed_reverso_mx(self.dni, self.guild) if pais == "MX" \
+                   else embed_reverso_us(self.dni, self.guild)
 
     @discord.ui.button(label="🪪 Ver Frente", style=discord.ButtonStyle.success)
-    async def ver_frente(self, interaction: discord.Interaction, button: discord.ui.Button):
-        self.cara_actual = "frente"
-        button.disabled = True
-        self.ver_reverso.disabled = False
-        await interaction.response.edit_message(embed=self._build_embed(), view=self)
+    async def btn_frente(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.cara = "frente"
+        self.btn_frente.disabled  = True
+        self.btn_reverso.disabled = False
+        await interaction.response.edit_message(embed=self._build(), view=self)
 
     @discord.ui.button(label="🔄 Ver Reverso", style=discord.ButtonStyle.primary)
-    async def ver_reverso(self, interaction: discord.Interaction, button: discord.ui.Button):
-        self.cara_actual = "reverso"
-        button.disabled = True
-        self.ver_frente.disabled = False
-        await interaction.response.edit_message(embed=self._build_embed(), view=self)
+    async def btn_reverso(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.cara = "reverso"
+        self.btn_frente.disabled  = False
+        self.btn_reverso.disabled = True
+        await interaction.response.edit_message(embed=self._build(), view=self)
 
     @discord.ui.button(label="🗑️ Cerrar", style=discord.ButtonStyle.danger)
-    async def cerrar(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def btn_cerrar(self, interaction: discord.Interaction, button: discord.ui.Button):
         if interaction.user.id != self.owner_id:
-            await interaction.response.send_message(
-                "⛔ Solo quien usó el comando puede cerrar esto.", ephemeral=True
-            )
+            await interaction.response.send_message("⛔ Solo quien usó el comando puede cerrarlo.", ephemeral=True)
             return
         await interaction.message.delete()
 
@@ -593,161 +409,122 @@ class DNIView(discord.ui.View):
             item.disabled = True
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  MODALES
+#  SELECTOR DE PAÍS
 # ─────────────────────────────────────────────────────────────────────────────
 
-class ModalDNI_MX(discord.ui.Modal, title="🇲🇽 Crear Credencial INE — Frontera RP"):
-    nombre = discord.ui.TextInput(
-        label="Nombre(s)",
-        placeholder="Ej: Carlos Alejandro",
-        max_length=50
-    )
-    apellidos = discord.ui.TextInput(
-        label="Apellido(s)",
-        placeholder="Ej: Ramírez Domínguez",
-        max_length=60
-    )
-    fecha_nacimiento = discord.ui.TextInput(
-        label="Fecha de Nacimiento (DD/MM/YYYY)",
-        placeholder="Ej: 15/03/1995",
-        max_length=10
-    )
-    ocupacion = discord.ui.TextInput(
-        label="Ocupación / Profesión",
-        placeholder="Ej: Mecánico, Policía, Médico...",
-        max_length=60
-    )
-    lugar_nacimiento = discord.ui.TextInput(
-        label="Lugar de Nacimiento",
-        placeholder="Ej: Ciudad de México, Jalisco...",
-        max_length=60
-    )
+class PaisSelector(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=120)
+
+    @discord.ui.button(label="🇲🇽 Credencial INE (México)", style=discord.ButtonStyle.success)
+    async def btn_mx(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(ModalDatosBase("MX"))
+
+    @discord.ui.button(label="🇺🇸 Driver's License (USA)", style=discord.ButtonStyle.primary)
+    async def btn_us(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(ModalDatosBase("US"))
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  MODAL PASO 1 — DATOS BASE (nombre, fecha, ocupación, lugar)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ModalDatosBase(discord.ui.Modal):
+    nombre = discord.ui.TextInput(label="Nombre(s)",                         placeholder="Ej: Carlos Alejandro",          max_length=50)
+    apellidos = discord.ui.TextInput(label="Apellido(s)",                    placeholder="Ej: Ramírez Domínguez",          max_length=60)
+    fecha_nacimiento = discord.ui.TextInput(label="Fecha de Nacimiento (DD/MM/YYYY)", placeholder="Ej: 15/03/1995",      max_length=10)
+    ocupacion = discord.ui.TextInput(label="Ocupación / Profesión",          placeholder="Ej: Policía, Médico, Mecánico", max_length=60)
+    lugar_nacimiento = discord.ui.TextInput(label="Lugar de Nacimiento",     placeholder="Ej: Ciudad de México, Texas",   max_length=60)
+
+    def __init__(self, pais: str):
+        titulo = "🇲🇽 Credencial INE — Frontera RP" if pais == "MX" else "🇺🇸 Driver License — Frontera RP"
+        super().__init__(title=titulo)
+        self.pais = pais
 
     async def on_submit(self, interaction: discord.Interaction):
-        await interaction.response.send_message(
-            "✅ Datos recibidos. Ahora selecciona tu **Sexo, Estado Civil y Tipo de Sangre**:",
-            ephemeral=True,
-            view=SelectMenuView_MX(
-                nombre=self.nombre.value,
-                apellidos=self.apellidos.value,
-                fecha_nacimiento=self.fecha_nacimiento.value,
-                ocupacion=self.ocupacion.value,
-                lugar_nacimiento=self.lugar_nacimiento.value,
-            )
-        )
-
-
-class ModalDNI_US(discord.ui.Modal, title="🇺🇸 Create Driver License — Frontera RP"):
-    nombre = discord.ui.TextInput(
-        label="First Name",
-        placeholder="Ex: John Michael",
-        max_length=50
-    )
-    apellidos = discord.ui.TextInput(
-        label="Last Name",
-        placeholder="Ex: Williams",
-        max_length=60
-    )
-    fecha_nacimiento = discord.ui.TextInput(
-        label="Date of Birth (DD/MM/YYYY)",
-        placeholder="Ex: 22/07/1990",
-        max_length=10
-    )
-    ocupacion = discord.ui.TextInput(
-        label="Occupation",
-        placeholder="Ex: Police Officer, Mechanic, Nurse...",
-        max_length=60
-    )
-    lugar_nacimiento = discord.ui.TextInput(
-        label="City of Birth",
-        placeholder="Ex: New Liberty City, Los Angeles...",
-        max_length=60
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        await interaction.response.send_message(
-            "✅ Data received. Now select your **Sex, Marital Status & Blood Type**:",
-            ephemeral=True,
-            view=SelectMenuView_US(
-                nombre=self.nombre.value,
-                apellidos=self.apellidos.value,
-                fecha_nacimiento=self.fecha_nacimiento.value,
-                ocupacion=self.ocupacion.value,
-                lugar_nacimiento=self.lugar_nacimiento.value,
-            )
-        )
-
-
-class ModalPersonalizar(discord.ui.Modal, title="✨ Personalizar mi DNI — VIP"):
-    color_hex = discord.ui.TextInput(
-        label="Color del Embed (Hex sin #)",
-        placeholder="Ej: FF5733  |  dejar vacío para no cambiar",
-        required=False,
-        max_length=6
-    )
-    banner_url = discord.ui.TextInput(
-        label="URL de Banner/Fondo (imagen)",
-        placeholder="https://... (dejar vacío para no cambiar)",
-        required=False,
-        max_length=300
-    )
-    lema = discord.ui.TextInput(
-        label="Lema / Frase de tu personaje",
-        placeholder="Ej: 'La ley es la ley, siempre.'",
-        required=False,
-        max_length=120
-    )
-    roblox_username = discord.ui.TextInput(
-        label="Actualizar usuario de Roblox",
-        placeholder="Tu nombre en Roblox (dejar vacío para no cambiar)",
-        required=False,
-        max_length=50
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        dni = get_dni(interaction.user.id)
-        if not dni:
+        # Validar fecha antes de avanzar
+        edad = calcular_edad(self.fecha_nacimiento.value)
+        if edad is None or not (0 <= edad <= 120):
             await interaction.response.send_message(
-                "❌ No tienes un DNI creado aún. Usa `/crear-dni` primero.",
+                "❌ **Fecha inválida.** Usa el formato exacto `DD/MM/YYYY`.\nEjemplo: `15/03/1995`",
                 ephemeral=True
             )
             return
 
-        if self.color_hex.value.strip():
-            try:
-                int(self.color_hex.value.strip(), 16)
-                dni["custom_color"] = "0x" + self.color_hex.value.strip().upper()
-            except ValueError:
-                pass
+        # Guardar datos temporales en la sesión del usuario (via UserSession dict)
+        UserSession.set(interaction.user.id, {
+            "pais":             self.pais,
+            "nombre":           self.nombre.value.strip(),
+            "apellidos":        self.apellidos.value.strip(),
+            "fecha_nacimiento": self.fecha_nacimiento.value.strip(),
+            "ocupacion":        self.ocupacion.value.strip(),
+            "lugar_nacimiento": self.lugar_nacimiento.value.strip(),
+            "edad":             edad,
+        })
 
-        if self.banner_url.value.strip():
-            dni["banner_url"] = self.banner_url.value.strip()
-
-        if self.lema.value.strip():
-            dni["lema"] = self.lema.value.strip()
-
-        if self.roblox_username.value.strip():
-            dni["roblox_username"] = self.roblox_username.value.strip()
-
-        set_dni(interaction.user.id, dni)
+        # Avanzar al paso 2 con selects
+        label_pais = "🇲🇽 Lado Mexicano" if self.pais == "MX" else "🇺🇸 American Side"
         await interaction.response.send_message(
-            "✅ ¡Tu DNI ha sido personalizado con éxito! Usa `/ver-dni` para verlo.",
-            ephemeral=True
+            f"✅ **Paso 1 completado** — {label_pais}\n"
+            f"Ahora selecciona tu **Sexo**, **Estado Civil** y **Tipo de Sangre** en los menús de abajo.\n"
+            f"*(Una vez que selecciones los tres, continuarás automáticamente al siguiente paso)*",
+            ephemeral=True,
+            view=SelectsView(self.pais, interaction.user.id)
         )
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  SELECT MENUS (Estado Civil / Sangre / Sexo)
+#  SESIÓN TEMPORAL EN MEMORIA
 # ─────────────────────────────────────────────────────────────────────────────
 
-OPCIONES_ESTADO_CIVIL = [
-    discord.SelectOption(label="Soltero/a",         value="Soltero/a",         emoji="💔"),
-    discord.SelectOption(label="Casado/a",          value="Casado/a",          emoji="💍"),
-    discord.SelectOption(label="Divorciado/a",      value="Divorciado/a",      emoji="📜"),
-    discord.SelectOption(label="Viudo/a",           value="Viudo/a",           emoji="🕊️"),
-    discord.SelectOption(label="Unión Libre",       value="Unión Libre",       emoji="🤝"),
-]
+class UserSession:
+    _data: dict = {}
 
-OPCIONES_SANGRE = [
+    @classmethod
+    def set(cls, uid: int, data: dict):
+        cls._data[uid] = data
+
+    @classmethod
+    def get(cls, uid: int) -> dict | None:
+        return cls._data.get(uid)
+
+    @classmethod
+    def update(cls, uid: int, **kwargs):
+        if uid in cls._data:
+            cls._data[uid].update(kwargs)
+
+    @classmethod
+    def clear(cls, uid: int):
+        cls._data.pop(uid, None)
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  SELECTS VIEW — PASO 2 (Sexo + Estado Civil + Tipo de Sangre)
+#  ARQUITECTURA CLAVE: cada select responde con send_message ephemeral,
+#  luego cuando los 3 están llenos manda un followup con el siguiente paso.
+#  NO hace edit del mensaje original (que es ephemeral y no editable así).
+# ─────────────────────────────────────────────────────────────────────────────
+
+OPT_SEXO_MX = [
+    discord.SelectOption(label="Masculino", value="Masculino", emoji="👨"),
+    discord.SelectOption(label="Femenino",  value="Femenino",  emoji="👩"),
+]
+OPT_SEXO_US = [
+    discord.SelectOption(label="Male",   value="Male",   emoji="👨"),
+    discord.SelectOption(label="Female", value="Female", emoji="👩"),
+]
+OPT_CIVIL_MX = [
+    discord.SelectOption(label="Soltero/a",    value="Soltero/a",    emoji="💔"),
+    discord.SelectOption(label="Casado/a",     value="Casado/a",     emoji="💍"),
+    discord.SelectOption(label="Divorciado/a", value="Divorciado/a", emoji="📜"),
+    discord.SelectOption(label="Viudo/a",      value="Viudo/a",      emoji="🕊️"),
+    discord.SelectOption(label="Unión Libre",  value="Unión Libre",  emoji="🤝"),
+]
+OPT_CIVIL_US = [
+    discord.SelectOption(label="Single",     value="Single",     emoji="💔"),
+    discord.SelectOption(label="Married",    value="Married",    emoji="💍"),
+    discord.SelectOption(label="Divorced",   value="Divorced",   emoji="📜"),
+    discord.SelectOption(label="Widowed",    value="Widowed",    emoji="🕊️"),
+    discord.SelectOption(label="Common Law", value="Common Law", emoji="🤝"),
+]
+OPT_SANGRE = [
     discord.SelectOption(label="A+",  value="A+",  emoji="🩸"),
     discord.SelectOption(label="A-",  value="A-",  emoji="🩸"),
     discord.SelectOption(label="B+",  value="B+",  emoji="🩸"),
@@ -758,433 +535,412 @@ OPCIONES_SANGRE = [
     discord.SelectOption(label="O-",  value="O-",  emoji="🩸"),
 ]
 
-OPCIONES_SEXO = [
-    discord.SelectOption(label="Masculino", value="Masculino", emoji="👨"),
-    discord.SelectOption(label="Femenino",  value="Femenino",  emoji="👩"),
-]
 
-OPCIONES_ROBLOX = discord.ui.TextInput(
-    label="Usuario de Roblox",
-    placeholder="Tu nombre de usuario en Roblox",
-    max_length=50
-)
+class SelectsView(discord.ui.View):
+    def __init__(self, pais: str, uid: int):
+        super().__init__(timeout=300)
+        self.pais    = pais
+        self.uid     = uid
+        self._sexo   = None
+        self._civil  = None
+        self._sangre = None
 
+        # Construir selects según país
+        sexo_opts  = OPT_SEXO_MX  if pais == "MX" else OPT_SEXO_US
+        civil_opts = OPT_CIVIL_MX if pais == "MX" else OPT_CIVIL_US
 
-class SelectMenuView_MX(discord.ui.View):
-    def __init__(self, nombre, apellidos, fecha_nacimiento, ocupacion, lugar_nacimiento):
-        super().__init__(timeout=180)
-        self.nombre = nombre
-        self.apellidos = apellidos
-        self.fecha_nacimiento = fecha_nacimiento
-        self.ocupacion = ocupacion
-        self.lugar_nacimiento = lugar_nacimiento
-        self.sexo = None
-        self.estado_civil = None
-        self.tipo_sangre = None
+        self.sel_sexo  = discord.ui.Select(placeholder="⚧️ Selecciona tu Sexo",       options=sexo_opts,  row=0)
+        self.sel_civil = discord.ui.Select(placeholder="💑 Estado Civil",              options=civil_opts, row=1)
+        self.sel_sang  = discord.ui.Select(placeholder="🩸 Tipo de Sangre",            options=OPT_SANGRE, row=2)
 
-    @discord.ui.select(placeholder="⚧ Selecciona tu Sexo", options=OPCIONES_SEXO)
-    async def sel_sexo(self, interaction: discord.Interaction, select: discord.ui.Select):
-        self.sexo = select.values[0]
-        await interaction.response.send_message(
-            f"✅ Sexo registrado: **{self.sexo}**", ephemeral=True
+        self.sel_sexo.callback  = self._cb_sexo
+        self.sel_civil.callback = self._cb_civil
+        self.sel_sang.callback  = self._cb_sang
+
+        self.add_item(self.sel_sexo)
+        self.add_item(self.sel_civil)
+        self.add_item(self.sel_sang)
+
+    # ── Callbacks individuales ─────────────────────────────────────────────
+
+    async def _cb_sexo(self, interaction: discord.Interaction):
+        self._sexo = self.sel_sexo.values[0]
+        self.sel_sexo.disabled = True
+        await interaction.response.edit_message(
+            content=self._status_msg(),
+            view=self
         )
-        await self._check_completado(interaction)
+        await self._check(interaction)
 
-    @discord.ui.select(placeholder="💑 Estado Civil", options=OPCIONES_ESTADO_CIVIL)
-    async def sel_civil(self, interaction: discord.Interaction, select: discord.ui.Select):
-        self.estado_civil = select.values[0]
-        await interaction.response.send_message(
-            f"✅ Estado civil registrado: **{self.estado_civil}**", ephemeral=True
+    async def _cb_civil(self, interaction: discord.Interaction):
+        self._civil = self.sel_civil.values[0]
+        self.sel_civil.disabled = True
+        await interaction.response.edit_message(
+            content=self._status_msg(),
+            view=self
         )
-        await self._check_completado(interaction)
+        await self._check(interaction)
 
-    @discord.ui.select(placeholder="🩸 Tipo de Sangre", options=OPCIONES_SANGRE)
-    async def sel_sangre(self, interaction: discord.Interaction, select: discord.ui.Select):
-        self.tipo_sangre = select.values[0]
-        await interaction.response.send_message(
-            f"✅ Tipo de sangre registrado: **{self.tipo_sangre}**", ephemeral=True
+    async def _cb_sang(self, interaction: discord.Interaction):
+        self._sangre = self.sel_sang.values[0]
+        self.sel_sang.disabled = True
+        await interaction.response.edit_message(
+            content=self._status_msg(),
+            view=self
         )
-        await self._check_completado(interaction)
+        await self._check(interaction)
 
-    async def _check_completado(self, interaction: discord.Interaction):
-        if not (self.sexo and self.estado_civil and self.tipo_sangre):
+    def _status_msg(self) -> str:
+        """Muestra el estado actual de selección al usuario."""
+        sx  = f"✅ **Sexo:** {self._sexo}"         if self._sexo   else "⬜ Sexo — pendiente"
+        cv  = f"✅ **Estado Civil:** {self._civil}" if self._civil  else "⬜ Estado Civil — pendiente"
+        sg  = f"✅ **Tipo de Sangre:** {self._sangre}" if self._sangre else "⬜ Tipo de Sangre — pendiente"
+        return f"Selecciona los tres campos para continuar:\n{sx}\n{cv}\n{sg}"
+
+    async def _check(self, interaction: discord.Interaction):
+        """Cuando los 3 están listos, avanza al paso de Roblox."""
+        if not (self._sexo and self._civil and self._sangre):
             return
-        # Deshabilitar todos los selects para evitar doble envío
-        for item in self.children:
-            item.disabled = True
-        await interaction.message.edit(view=self)
-        # Enviar siguiente paso via followup (la interacción ya fue respondida arriba)
+
+        # Persistir en sesión
+        UserSession.update(
+            self.uid,
+            sexo=self._sexo,
+            estado_civil=self._civil,
+            tipo_sangre=self._sangre
+        )
+
+        # Enviar siguiente paso via followup (la interacción ya fue respondida con edit_message)
         await interaction.followup.send(
-            "🎮 Último paso: introduce tu **usuario de Roblox** para obtener tu avatar.",
+            "🎮 **Paso 2 completado.** ¡Ya casi!\n"
+            "Presiona el botón de abajo para ingresar tu **usuario de Roblox** y finalizar tu DNI.",
             ephemeral=True,
-            view=RobloxUsernameView(
-                pais="MX",
-                nombre=self.nombre,
-                apellidos=self.apellidos,
-                fecha_nacimiento=self.fecha_nacimiento,
-                ocupacion=self.ocupacion,
-                lugar_nacimiento=self.lugar_nacimiento,
-                sexo=self.sexo,
-                estado_civil=self.estado_civil,
-                tipo_sangre=self.tipo_sangre,
-            )
+            view=BotonRoblox(self.uid)
         )
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  BOTÓN ROBLOX — PASO 3
+# ─────────────────────────────────────────────────────────────────────────────
 
-class SelectMenuView_US(discord.ui.View):
-    def __init__(self, nombre, apellidos, fecha_nacimiento, ocupacion, lugar_nacimiento):
-        super().__init__(timeout=180)
-        self.nombre = nombre
-        self.apellidos = apellidos
-        self.fecha_nacimiento = fecha_nacimiento
-        self.ocupacion = ocupacion
-        self.lugar_nacimiento = lugar_nacimiento
-        self.sexo = None
-        self.estado_civil = None
-        self.tipo_sangre = None
-
-    @discord.ui.select(
-        placeholder="⚧ Select your Sex",
-        options=[
-            discord.SelectOption(label="Male",   value="Male",   emoji="👨"),
-            discord.SelectOption(label="Female", value="Female", emoji="👩"),
-        ]
-    )
-    async def sel_sexo(self, interaction: discord.Interaction, select: discord.ui.Select):
-        self.sexo = select.values[0]
-        await interaction.response.send_message(
-            f"✅ Sex registered: **{self.sexo}**", ephemeral=True
-        )
-        await self._check_completado(interaction)
-
-    @discord.ui.select(
-        placeholder="💑 Marital Status",
-        options=[
-            discord.SelectOption(label="Single",    value="Single",    emoji="💔"),
-            discord.SelectOption(label="Married",   value="Married",   emoji="💍"),
-            discord.SelectOption(label="Divorced",  value="Divorced",  emoji="📜"),
-            discord.SelectOption(label="Widowed",   value="Widowed",   emoji="🕊️"),
-            discord.SelectOption(label="Common Law", value="Common Law", emoji="🤝"),
-        ]
-    )
-    async def sel_civil(self, interaction: discord.Interaction, select: discord.ui.Select):
-        self.estado_civil = select.values[0]
-        await interaction.response.send_message(
-            f"✅ Marital status: **{self.estado_civil}**", ephemeral=True
-        )
-        await self._check_completado(interaction)
-
-    @discord.ui.select(placeholder="🩸 Blood Type", options=OPCIONES_SANGRE)
-    async def sel_sangre(self, interaction: discord.Interaction, select: discord.ui.Select):
-        self.tipo_sangre = select.values[0]
-        await interaction.response.send_message(
-            f"✅ Blood type: **{self.tipo_sangre}**", ephemeral=True
-        )
-        await self._check_completado(interaction)
-
-    async def _check_completado(self, interaction: discord.Interaction):
-        if not (self.sexo and self.estado_civil and self.tipo_sangre):
-            return
-        for item in self.children:
-            item.disabled = True
-        await interaction.message.edit(view=self)
-        await interaction.followup.send(
-            "🎮 Last step: enter your **Roblox username** to fetch your avatar.",
-            ephemeral=True,
-            view=RobloxUsernameView(
-                pais="US",
-                nombre=self.nombre,
-                apellidos=self.apellidos,
-                fecha_nacimiento=self.fecha_nacimiento,
-                ocupacion=self.ocupacion,
-                lugar_nacimiento=self.lugar_nacimiento,
-                sexo=self.sexo,
-                estado_civil=self.estado_civil,
-                tipo_sangre=self.tipo_sangre,
-            )
-        )
-
-
-class RobloxUsernameView(discord.ui.View):
-    """Vista con botón para introducir el username de Roblox via modal."""
-
-    def __init__(self, pais, nombre, apellidos, fecha_nacimiento,
-                 ocupacion, lugar_nacimiento, sexo, estado_civil, tipo_sangre):
-        super().__init__(timeout=180)
-        self.pais = pais
-        self.nombre = nombre
-        self.apellidos = apellidos
-        self.fecha_nacimiento = fecha_nacimiento
-        self.ocupacion = ocupacion
-        self.lugar_nacimiento = lugar_nacimiento
-        self.sexo = sexo
-        self.estado_civil = estado_civil
-        self.tipo_sangre = tipo_sangre
+class BotonRoblox(discord.ui.View):
+    def __init__(self, uid: int):
+        super().__init__(timeout=300)
+        self.uid = uid
 
     @discord.ui.button(label="🎮 Introducir usuario de Roblox", style=discord.ButtonStyle.success)
     async def btn_roblox(self, interaction: discord.Interaction, button: discord.ui.Button):
-        modal = RobloxModal(
-            pais=self.pais,
-            nombre=self.nombre,
-            apellidos=self.apellidos,
-            fecha_nacimiento=self.fecha_nacimiento,
-            ocupacion=self.ocupacion,
-            lugar_nacimiento=self.lugar_nacimiento,
-            sexo=self.sexo,
-            estado_civil=self.estado_civil,
-            tipo_sangre=self.tipo_sangre,
-        )
-        await interaction.response.send_modal(modal)
+        await interaction.response.send_modal(ModalRoblox(self.uid))
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  MODAL ROBLOX — PASO 3 (modal limpio, 1 solo campo)
+# ─────────────────────────────────────────────────────────────────────────────
 
-class RobloxModal(discord.ui.Modal, title="🎮 Usuario de Roblox"):
+class ModalRoblox(discord.ui.Modal, title="🎮 Usuario de Roblox — Paso Final"):
     roblox_username = discord.ui.TextInput(
-        label="Nombre de Usuario en Roblox",
-        placeholder="Ej: xXCool_PlayerXx",
+        label="Tu nombre de usuario en Roblox",
+        placeholder="Ej: xXCoolPlayer123Xx",
         max_length=50
     )
 
-    def __init__(self, pais, nombre, apellidos, fecha_nacimiento,
-                 ocupacion, lugar_nacimiento, sexo, estado_civil, tipo_sangre):
+    def __init__(self, uid: int):
         super().__init__()
-        self.pais = pais
-        self.nombre = nombre
-        self.apellidos = apellidos
-        self.fecha_nacimiento = fecha_nacimiento
-        self.ocupacion = ocupacion
-        self.lugar_nacimiento = lugar_nacimiento
-        self.sexo = sexo
-        self.estado_civil = estado_civil
-        self.tipo_sangre = tipo_sangre
+        self.uid = uid
 
     async def on_submit(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
+        # Defer inmediato para tener tiempo de llamar a la API de Roblox
+        await interaction.response.defer(ephemeral=True, thinking=True)
 
-        # Calcular edad
-        edad = calcular_edad(self.fecha_nacimiento)
-        if edad is None:
+        session = UserSession.get(self.uid)
+        if not session:
             await interaction.followup.send(
-                "❌ Fecha de nacimiento inválida. Usa el formato **DD/MM/YYYY**.",
-                ephemeral=True
-            )
-            return
-
-        if edad < 0 or edad > 120:
-            await interaction.followup.send(
-                "❌ La edad calculada no es válida. Revisa tu fecha de nacimiento.",
+                "❌ Tu sesión expiró. Vuelve a usar `/crear-dni`.",
                 ephemeral=True
             )
             return
 
         roblox_user = self.roblox_username.value.strip()
-
-        # Construir objeto DNI
         hoy = datetime.date.today().strftime("%d/%m/%Y")
+
         dni_data = {
-            "pais": self.pais,
-            "nombre": self.nombre,
-            "apellidos": self.apellidos,
-            "fecha_nacimiento": self.fecha_nacimiento,
-            "edad": edad,
-            "sexo": self.sexo,
-            "ocupacion": self.ocupacion,
-            "lugar_nacimiento": self.lugar_nacimiento,
-            "estado_civil": self.estado_civil,
-            "tipo_sangre": self.tipo_sangre,
-            "roblox_username": roblox_user,
-            "fecha_creacion": hoy,
-            "custom_color": None,
-            "banner_url": None,
-            "lema": None,
+            "pais":             session["pais"],
+            "nombre":           session["nombre"],
+            "apellidos":        session["apellidos"],
+            "fecha_nacimiento": session["fecha_nacimiento"],
+            "edad":             session["edad"],
+            "sexo":             session.get("sexo", "—"),
+            "ocupacion":        session["ocupacion"],
+            "lugar_nacimiento": session["lugar_nacimiento"],
+            "estado_civil":     session.get("estado_civil", "—"),
+            "tipo_sangre":      session.get("tipo_sangre", "—"),
+            "roblox_username":  roblox_user,
+            "fecha_creacion":   hoy,
+            "custom_color":     None,
+            "banner_url":       None,
+            "lema":             None,
         }
 
-        if self.pais == "MX":
-            dni_data["curp"] = generar_curp(
-                self.nombre, self.apellidos, self.fecha_nacimiento, self.sexo
-            )
-            dni_data["folio_mx"] = generar_folio_mx()
+        if session["pais"] == "MX":
+            dni_data["curp"]     = generar_curp(session["nombre"], session["apellidos"], session["fecha_nacimiento"], session.get("sexo","M"))
+            dni_data["folio_mx"] = generar_folio()
         else:
             dni_data["dl_number"] = generar_dl_number()
 
-        set_dni(interaction.user.id, dni_data)
+        set_dni(self.uid, dni_data)
+        UserSession.clear(self.uid)
 
-        pais_label = "🇲🇽 Credencial INE Mexicana" if self.pais == "MX" else "🇺🇸 Driver's License USA"
+        pais_label = "🇲🇽 Credencial INE Mexicana" if session["pais"] == "MX" else "🇺🇸 Driver's License USA"
+        nombre_completo = f"{session['nombre']} {session['apellidos']}"
+
         await interaction.followup.send(
-            f"✅ ¡Tu **{pais_label}** ha sido creada exitosamente!\n"
-            f"Usa `/ver-dni` para verla con tu avatar de Roblox.",
+            f"✅ **¡DNI creado exitosamente!**\n\n"
+            f"**Tipo:** {pais_label}\n"
+            f"**Nombre:** {nombre_completo.upper()}\n"
+            f"**Edad:** {session['edad']} años\n"
+            f"**Roblox:** `{roblox_user}`\n\n"
+            f"Usa `/ver-dni` para ver tu credencial con tu avatar de Roblox. 🎉",
             ephemeral=True
         )
 
-
 # ─────────────────────────────────────────────────────────────────────────────
-#  VIEW SELECTOR DE PAÍS
+#  MODAL PERSONALIZAR (VIP)
 # ─────────────────────────────────────────────────────────────────────────────
 
-class PaisSelector(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=120)
-
-    @discord.ui.button(
-        label="🇲🇽 Credencial INE (México)",
-        style=discord.ButtonStyle.success,
+class ModalPersonalizar(discord.ui.Modal, title="✨ Personalizar DNI — VIP"):
+    color_hex = discord.ui.TextInput(
+        label="Color del Embed (6 dígitos HEX, sin #)",
+        placeholder="Ej: FF5733  |  vacío = sin cambio",
+        required=False, max_length=6
     )
-    async def crear_mx(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(ModalDNI_MX())
-
-    @discord.ui.button(
-        label="🇺🇸 Driver's License (USA)",
-        style=discord.ButtonStyle.primary,
+    banner_url = discord.ui.TextInput(
+        label="URL de Banner / Imagen de Fondo",
+        placeholder="https://i.imgur.com/... (vacío = sin cambio)",
+        required=False, max_length=300
     )
-    async def crear_us(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(ModalDNI_US())
+    lema = discord.ui.TextInput(
+        label="Lema o Frase de tu Personaje",
+        placeholder="Ej: 'La ley es la ley, siempre.'",
+        required=False, max_length=120
+    )
+    roblox_username = discord.ui.TextInput(
+        label="Actualizar Usuario de Roblox",
+        placeholder="Nuevo nombre en Roblox (vacío = sin cambio)",
+        required=False, max_length=50
+    )
 
+    async def on_submit(self, interaction: discord.Interaction):
+        dni = get_dni(interaction.user.id)
+        if not dni:
+            await interaction.response.send_message("❌ No tienes un DNI creado. Usa `/crear-dni`.", ephemeral=True)
+            return
+
+        cambios = []
+        if self.color_hex.value.strip():
+            try:
+                int(self.color_hex.value.strip(), 16)
+                dni["custom_color"] = self.color_hex.value.strip().upper()
+                cambios.append(f"🎨 Color → `#{self.color_hex.value.strip().upper()}`")
+            except ValueError:
+                pass
+        if self.banner_url.value.strip():
+            dni["banner_url"] = self.banner_url.value.strip()
+            cambios.append("🖼️ Banner actualizado")
+        if self.lema.value.strip():
+            dni["lema"] = self.lema.value.strip()
+            cambios.append(f"✨ Lema → *\"{self.lema.value.strip()}\"*")
+        if self.roblox_username.value.strip():
+            dni["roblox_username"] = self.roblox_username.value.strip()
+            cambios.append(f"🎮 Roblox → `{self.roblox_username.value.strip()}`")
+
+        set_dni(interaction.user.id, dni)
+
+        resumen = "\n".join(cambios) if cambios else "*(Sin cambios aplicados)*"
+        await interaction.response.send_message(
+            f"✅ **DNI personalizado exitosamente.**\n\n{resumen}\n\nUsa `/ver-dni` para verlo.",
+            ephemeral=True
+        )
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  BOT & COMANDOS
 # ─────────────────────────────────────────────────────────────────────────────
 
-intents = discord.Intents.default()
+intents         = discord.Intents.default()
 intents.members = True
-
-bot = commands.Bot(command_prefix="!", intents=intents)
-tree = bot.tree
+bot             = commands.Bot(command_prefix="!", intents=intents)
+tree            = bot.tree
 
 
 @bot.event
 async def on_ready():
     await tree.sync()
-    print(f"✅ Frontera RP DNI Bot conectado como {bot.user} ({bot.user.id})")
-    print(f"   Servidores: {len(bot.guilds)}")
+    activity = discord.Activity(type=discord.ActivityType.watching, name="la frontera 🛂 | /crear-dni")
+    await bot.change_presence(status=discord.Status.online, activity=activity)
+    print(f"✅  Frontera RP DNI Bot v3.0 conectado como {bot.user}")
+    print(f"    Servidores: {len(bot.guilds)}")
 
 
-# ── /crear-dni ──────────────────────────────────────────────────────────────
+# ── /crear-dni ───────────────────────────────────────────────────────────────
 
-@tree.command(name="crear-dni", description="🪪 Crea tu DNI de Frontera RP (México 🇲🇽 o USA 🇺🇸)")
-async def crear_dni(interaction: discord.Interaction):
-    embed = discord.Embed(
+@tree.command(name="crear-dni", description="🪪 Crea tu identificación de Frontera RP (México 🇲🇽 o USA 🇺🇸)")
+async def cmd_crear_dni(interaction: discord.Interaction):
+    e = discord.Embed(
         title="🛂  FRONTERA RP — SISTEMA DE IDENTIFICACIÓN DUAL",
         description=(
-            "Bienvenido al sistema de documentación de identidad.\n\n"
-            "Selecciona el **lado de la frontera** donde vas a rolear para generar tu credencial:\n\n"
+            "Bienvenido al sistema de documentación de identidad de **Frontera RP**.\n\n"
+            "Selecciona el **lado de la frontera** donde vas a rolear:\n\n"
             "🇲🇽 **Lado Mexicano** → Credencial de Elector (INE)\n"
             "🇺🇸 **Lado Americano** → Driver's License del Estado\n\n"
-            "*Cada DNI tiene un diseño único, campos distintos y lógica de datos diferente.*"
+            "*Cada documento tiene un diseño único, datos distintos y lógica de generación diferente.*\n"
+            "*El proceso toma menos de 2 minutos.*"
         ),
-        color=0x2B2D31
+        color=0x1A1A2E
     )
-    embed.set_footer(text="Frontera RP  •  Sistema de DNI Dual v2.0  •  Liberty County RP")
-    await interaction.response.send_message(
-        embed=embed,
-        view=PaisSelector(),
-        ephemeral=True
+    e.set_author(name="Frontera RP — Liberty County Roleplay", icon_url=logo(interaction.guild))
+    e.set_thumbnail(url=logo(interaction.guild))
+    e.set_footer(
+        text="Sistema de DNI Dual v3.0  ·  Frontera RP",
+        icon_url=logo(interaction.guild)
     )
+    await interaction.response.send_message(embed=e, view=PaisSelector(), ephemeral=True)
 
 
 # ── /ver-dni ─────────────────────────────────────────────────────────────────
 
-@tree.command(name="ver-dni", description="🪪 Muestra el DNI de un usuario con foto de Roblox")
-@app_commands.describe(usuario="El usuario de Discord cuyo DNI quieres ver (dejar vacío = el tuyo)")
-async def ver_dni(interaction: discord.Interaction, usuario: discord.Member = None):
+@tree.command(name="ver-dni", description="🪪 Muestra el DNI de un usuario con avatar de Roblox")
+@app_commands.describe(usuario="Usuario cuyo DNI quieres ver (vacío = el tuyo)")
+async def cmd_ver_dni(interaction: discord.Interaction, usuario: discord.Member = None):
     await interaction.response.defer()
 
     target = usuario or interaction.user
-    dni = get_dni(target.id)
+    dni    = get_dni(target.id)
 
     if not dni:
-        nombre = target.display_name
-        await interaction.followup.send(
-            f"❌ **{nombre}** no tiene un DNI registrado en Frontera RP.\n"
-            f"Usa `/crear-dni` para crear uno.",
-            ephemeral=True
+        e = discord.Embed(
+            title="❌ DNI no encontrado",
+            description=(
+                f"**{target.display_name}** no tiene un documento registrado en Frontera RP.\n\n"
+                f"Usa `/crear-dni` para crear uno."
+            ),
+            color=0xFF0000
         )
+        e.set_author(name="Frontera RP — Sistema DNI", icon_url=logo(interaction.guild))
+        await interaction.followup.send(embed=e, ephemeral=True)
         return
 
     # Obtener avatar de Roblox
-    avatar_url = None
-    roblox_user = dni.get("roblox_username", "")
-    if roblox_user:
-        avatar_url = await get_roblox_avatar(roblox_user)
+    avatar_url = await get_roblox_avatar(dni.get("roblox_username", ""))
 
     pais = dni.get("pais", "MX")
-    if pais == "MX":
-        embed = build_embed_frente_mx(dni, avatar_url)
-    else:
-        embed = build_embed_frente_us(dni, avatar_url)
+    embed = embed_frente_mx(dni, avatar_url, interaction.guild) if pais == "MX" \
+            else embed_frente_us(dni, avatar_url, interaction.guild)
 
-    view = DNIView(dni=dni, avatar_url=avatar_url, owner_id=interaction.user.id)
-    view.ver_frente.disabled = True  # Ya estamos en frente
-
+    view = DNIView(dni=dni, avatar_url=avatar_url, guild=interaction.guild, owner_id=interaction.user.id)
     await interaction.followup.send(embed=embed, view=view)
 
 
 # ── /personalizar-dni ────────────────────────────────────────────────────────
 
-@tree.command(
-    name="personalizar-dni",
-    description="✨ [VIP] Personaliza el color, banner y lema de tu DNI"
-)
-async def personalizar_dni(interaction: discord.Interaction):
-    if not tiene_rol_vip(interaction.user):
-        await interaction.response.send_message(
-            "⛔ Este comando es exclusivo para usuarios **VIP / Donadores / Staff**.\n"
-            "Contacta a la administración del servidor para obtener acceso.",
-            ephemeral=True
+@tree.command(name="personalizar-dni", description="✨ [VIP] Personaliza el color, banner y lema de tu DNI")
+async def cmd_personalizar_dni(interaction: discord.Interaction):
+    if not tiene_vip(interaction.user):
+        e = discord.Embed(
+            title="⛔ Acceso VIP Requerido",
+            description=(
+                "Este comando es exclusivo para usuarios con roles **VIP, Donador o Staff**.\n"
+                "Contacta a la administración de **Frontera RP** para obtener acceso."
+            ),
+            color=0xFF0000
         )
+        e.set_author(name="Frontera RP — Sistema DNI", icon_url=logo(interaction.guild))
+        await interaction.response.send_message(embed=e, ephemeral=True)
         return
 
-    dni = get_dni(interaction.user.id)
-    if not dni:
+    if not get_dni(interaction.user.id):
         await interaction.response.send_message(
-            "❌ No tienes un DNI creado. Usa `/crear-dni` primero.",
-            ephemeral=True
+            "❌ No tienes un DNI creado. Usa `/crear-dni` primero.", ephemeral=True
         )
         return
 
     await interaction.response.send_modal(ModalPersonalizar())
 
 
-# ── /dni-info ────────────────────────────────────────────────────────────────
+# ── /dni-info ─────────────────────────────────────────────────────────────────
 
-@tree.command(name="dni-info", description="ℹ️ Muestra estadísticas del sistema de DNI del servidor")
-async def dni_info(interaction: discord.Interaction):
-    db = load_db()
-    total = len(db)
-    mx_count = sum(1 for v in db.values() if v.get("pais") == "MX")
-    us_count = sum(1 for v in db.values() if v.get("pais") == "US")
-    vip_count = sum(1 for v in db.values() if v.get("lema") or v.get("banner_url") or v.get("custom_color"))
+@tree.command(name="dni-info", description="📊 Estadísticas del sistema de DNI del servidor")
+async def cmd_dni_info(interaction: discord.Interaction):
+    db       = load_db()
+    total    = len(db)
+    mx       = sum(1 for v in db.values() if v.get("pais") == "MX")
+    us       = sum(1 for v in db.values() if v.get("pais") == "US")
+    vip_cnt  = sum(1 for v in db.values() if any([v.get("lema"), v.get("banner_url"), v.get("custom_color")]))
 
-    embed = discord.Embed(
-        title="📊  FRONTERA RP — ESTADÍSTICAS DE IDENTIFICACIÓN",
-        color=0x2B2D31
-    )
-    embed.add_field(name="🪪  DNIs Registrados",  value=f"```{total}```",     inline=True)
-    embed.add_field(name="🇲🇽  INE Mexicanos",    value=f"```{mx_count}```",  inline=True)
-    embed.add_field(name="🇺🇸  DL Americanos",    value=f"```{us_count}```",  inline=True)
-    embed.add_field(name="✨  DNIs VIP",          value=f"```{vip_count}```", inline=True)
-    embed.set_footer(text="Frontera RP  •  Sistema de DNI Dual v2.0")
-    await interaction.response.send_message(embed=embed)
+    e = discord.Embed(title="📊  FRONTERA RP — REGISTRO CIVIL", color=0x1A1A2E)
+    e.set_author(name="Frontera RP — Sistema DNI Dual v3.0", icon_url=logo(interaction.guild))
+    e.set_thumbnail(url=logo(interaction.guild))
+    e.add_field(name="🪪  Total DNIs",     value=f"```{total}```",    inline=True)
+    e.add_field(name="🇲🇽  INE Mexicanos", value=f"```{mx}```",       inline=True)
+    e.add_field(name="🇺🇸  DL Americanos", value=f"```{us}```",       inline=True)
+    e.add_field(name="✨  DNIs VIP",       value=f"```{vip_cnt}```",  inline=True)
+    e.add_field(name="📅  Fecha",          value=f"```{datetime.date.today().strftime('%d/%m/%Y')}```", inline=True)
+    e.set_footer(text="Frontera RP  ·  Liberty County Roleplay", icon_url=logo(interaction.guild))
+    await interaction.response.send_message(embed=e)
 
 
 # ── /eliminar-dni ─────────────────────────────────────────────────────────────
 
-@tree.command(name="eliminar-dni", description="🗑️ Elimina tu DNI de Frontera RP (acción permanente)")
-async def eliminar_dni(interaction: discord.Interaction):
-    dni = get_dni(interaction.user.id)
-    if not dni:
-        await interaction.response.send_message(
-            "❌ No tienes un DNI registrado.",
-            ephemeral=True
-        )
+@tree.command(name="eliminar-dni", description="🗑️ Elimina tu DNI del sistema (acción permanente)")
+async def cmd_eliminar_dni(interaction: discord.Interaction):
+    if not get_dni(interaction.user.id):
+        await interaction.response.send_message("❌ No tienes un DNI registrado.", ephemeral=True)
         return
 
-    db = load_db()
-    del db[str(interaction.user.id)]
-    save_db(db)
-
-    await interaction.response.send_message(
-        "🗑️ Tu DNI ha sido eliminado exitosamente del sistema de Frontera RP.",
-        ephemeral=True
+    e = discord.Embed(
+        title="⚠️ ¿Confirmar eliminación?",
+        description="Esta acción es **permanente** y no se puede deshacer.\n¿Seguro que deseas eliminar tu DNI de Frontera RP?",
+        color=0xFF6B00
     )
+    e.set_author(name="Frontera RP — Sistema DNI", icon_url=logo(interaction.guild))
+    await interaction.response.send_message(embed=e, view=ConfirmarEliminar(), ephemeral=True)
+
+
+class ConfirmarEliminar(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=30)
+
+    @discord.ui.button(label="✅ Sí, eliminar", style=discord.ButtonStyle.danger)
+    async def confirmar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        delete_dni(interaction.user.id)
+        await interaction.response.edit_message(
+            content="🗑️ Tu DNI ha sido eliminado del sistema de **Frontera RP**.",
+            embed=None, view=None
+        )
+
+    @discord.ui.button(label="❌ Cancelar", style=discord.ButtonStyle.secondary)
+    async def cancelar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(
+            content="✅ Eliminación cancelada. Tu DNI sigue activo.",
+            embed=None, view=None
+        )
+
+
+# ── /admin-dni ────────────────────────────────────────────────────────────────
+
+@tree.command(name="admin-dni", description="🔧 [Admin] Elimina el DNI de cualquier usuario")
+@app_commands.describe(usuario="El usuario cuyo DNI quieres eliminar")
+@app_commands.checks.has_permissions(administrator=True)
+async def cmd_admin_dni(interaction: discord.Interaction, usuario: discord.Member):
+    if not get_dni(usuario.id):
+        await interaction.response.send_message(
+            f"❌ **{usuario.display_name}** no tiene un DNI registrado.", ephemeral=True
+        )
+        return
+    delete_dni(usuario.id)
+    await interaction.response.send_message(
+        f"🗑️ DNI de **{usuario.display_name}** eliminado del sistema.", ephemeral=True
+    )
+
+@cmd_admin_dni.error
+async def admin_error(interaction: discord.Interaction, error):
+    await interaction.response.send_message("⛔ Solo administradores pueden usar este comando.", ephemeral=True)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
