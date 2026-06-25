@@ -26,13 +26,13 @@ TOKEN    = os.environ.get("DISCORD_TOKEN", "TU_TOKEN_AQUI")
 DB_FILE  = "dni_database.json"
 VIP_ROLES = ["VIP", "Donador", "Staff", "Administrador", "Moderador", "Owner"]
 
-# Logo del servidor Frontera RP (se usa en todos los embeds)
-LOGO_URL = (
-    "https://cdn.discordapp.com/icons/GUILD_ID/ICON_HASH.png"   # ← reemplaza si tienes CDN
-    # Fallback: usa una URL pública de la imagen que subiste
-)
-# Si no tienes URL pública del logo, el bot usará este placeholder oficial:
-LOGO_FALLBACK = "https://i.imgur.com/XXXXXXX.png"   # ← sube el logo a imgur y pon la URL aquí
+# ─────────────────────────────────────────────────────────────────────────────
+#  LOGO DEL SERVIDOR — Frontera RP
+#  El bot obtiene guild.icon.url en tiempo real (permanente).
+#  LOGO_FALLBACK se rellena en on_ready con el mismo ícono via API de Discord.
+# ─────────────────────────────────────────────────────────────────────────────
+GUILD_ID      = 1519704690466754751   # ID del servidor Frontera RP
+LOGO_FALLBACK = None                  # Se rellena automáticamente en on_ready
 
 COLORS = {
     "MX": {"primary": 0x006847, "secondary": 0xCE1126},
@@ -146,11 +146,17 @@ async def get_roblox_avatar(username: str) -> str | None:
 def tiene_vip(member: discord.Member) -> bool:
     return any(r.name in VIP_ROLES for r in member.roles)
 
-def logo(guild: discord.Guild | None) -> str:
-    """Obtiene el ícono del servidor dinámicamente si está disponible."""
+def logo(guild: discord.Guild | None = None) -> str:
+    """Obtiene el ícono del servidor. Prioridad: guild.icon > LOGO_FALLBACK > string vacío."""
     if guild and guild.icon:
         return guild.icon.url
-    return LOGO_FALLBACK
+    if LOGO_FALLBACK:
+        return LOGO_FALLBACK
+    # Último recurso: buscar el guild por ID en la caché del bot
+    g = bot.get_guild(GUILD_ID) if 'bot' in dir() else None
+    if g and g.icon:
+        return g.icon.url
+    return ""
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  EMBEDS — FRENTE MX
@@ -771,7 +777,17 @@ tree            = bot.tree
 
 @bot.event
 async def on_ready():
+    global LOGO_FALLBACK
     await tree.sync()
+
+    # Capturar ícono del servidor al arrancar y guardarlo como fallback permanente
+    guild = bot.get_guild(GUILD_ID)
+    if guild and guild.icon:
+        LOGO_FALLBACK = guild.icon.url
+        print(f"🖼️  Logo capturado: {LOGO_FALLBACK}")
+    else:
+        print("⚠️  No se pudo obtener el ícono del servidor. Revisa que el bot esté en el servidor.")
+
     activity = discord.Activity(type=discord.ActivityType.watching, name="la frontera 🛂 | /crear-dni")
     await bot.change_presence(status=discord.Status.online, activity=activity)
     print(f"✅  Frontera RP DNI Bot v3.0 conectado como {bot.user}")
@@ -943,8 +959,7 @@ async def admin_error(interaction: discord.Interaction, error):
     await interaction.response.send_message("⛔ Solo administradores pueden usar este comando.", ephemeral=True)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-#  ARRANQUE
+# ──────────────#  ARRANQUE
 # ─────────────────────────────────────────────────────────────────────────────
 
 import os
